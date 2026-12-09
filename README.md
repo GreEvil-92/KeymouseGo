@@ -13,11 +13,7 @@
     <img alt="language" src="https://img.shields.io/badge/python-%3E%3D%203.7-green">
     <img alt="stars" src="https://img.shields.io/github/stars/taojy123/KeymouseGo?style=social">
 </div>
-<div>
-    <a href="https://deepwiki.com/taojy123/KeymouseGo">
-        <img src="https://devin.ai/assets/deepwiki-badge.png" alt="Ask DeepWiki.com" height="20"/>
-    </a>
-</div>
+
 <br>
 
 [简体中文](README.md) | [English](README_en-US.md)
@@ -28,16 +24,63 @@
 
 用途：在进行某些操作简单、单调重复的工作时，使用本软件就可以很省力了。自己只要做一遍，然后接下来就让电脑来做。
 
-
 # 目录
 
++ [可视化定制版新增特性](#可视化定制版新增特性)
 + [安装](#安装)
 + [使用方法](#使用方法)
   + [基本操作](#基本操作)
   + [提示](#提示)
   + [脚本语法说明](#脚本语法说明)
+  + [自定义扩展](#自定义扩展)
 + [关于作者](#关于作者)
 + [开源贡献者](#开源贡献者)
++ [更新说明](#更新说明)
+
+# 可视化定制版新增特性
+
+> 本目录是在 KeymouseGo v5.1 基础上定制修改的版本（双击 `启动.bat` 运行），以下为相对原版的改动。
+
+## 可视化脚本编辑器（生成器）
+
+主界面脚本下拉框旁新增 **「生成器」按钮**（或菜单 `工具 → 可视化脚本编辑器`，快捷键 `Ctrl+E`），不用手写脚本即可编排动作：
+
++ 一行一个动作：**鼠标 / 键盘 / 输入文字 / 注释**，可增删、上下移、复制行
++ **快捷组合**：右键单击、左键单击、左键拖动、按键一次（自动生成按下+抬起成对步骤）
++ **全屏屏幕取点**：点击「屏幕取点」后出现全屏十字准星遮罩，点哪儿取哪儿（Esc 取消），坐标直接写入选中行；取值为 Win32 物理像素，与回放端一致
++ **按位置插入**：新步骤插到「当前选中行的下一行」；没选中则追加到末尾；选中行属于某个组合（如「右键单击」的按下那步）时，插到**整个组合结束之后**，不会把组合从中间劈开
++ **注释行**：点「＋ 注释」可在任意操作上方插入注释（选中组合中的行则插到组合最前面），保存时写成 `// 文字`，回放时自动忽略，重新读取脚本时注释原样还原
++ 实时预览脚本文本，保存后新脚本自动出现在主界面下拉框
++ **保存 / 另存为**：「读取脚本」打开已有脚本后，底部按钮变为「保存到原文件」，点它直接覆盖原文件；「另存为」则弹窗输入新文件名，并把后续保存目标切到新文件；未读取脚本时「保存」等同「另存为」
++ **定位坐标**：行操作区新增「🎯 定位坐标」按钮，选中一行鼠标步骤后点击可把系统鼠标指针移到该行的 (X, Y) 坐标（与「屏幕取点」相反）；「当前位置」行及键盘/文字/注释行会提示无坐标
++ 「读取脚本」可把已有脚本（含旧版格式）读入编辑器修改后再保存
+
+## 录制与全局热键（自实现 pyWinhook 兼容层）
+
++ 内置 `pyWinhook\` 兼容包（纯 ctypes 调用 Windows 全局低级钩子 `WH_KEYBOARD_LL` / `WH_MOUSE_LL`），**无需 VC++ 编译环境**，在 Python 3.13 上即可安装运行
++ 录制功能完整恢复，脚本格式与原版一致（`[delay, "EK", "key down", [vk, name, ext]]`）
++ 启动 / 停止 / 录制热键为**系统级钩子**：程序最小化、后台运行、被其它窗口遮挡时依然生效
++ 钩子事件通过 Qt 队列连接安全送回主线程，避免跨线程崩溃
+
+## 脚本格式兼容性增强
+
++ 兼容读取**旧版 json5 脚本**（无引号键、尾逗号、`{"scripts": [...]}` 包装格式），旧脚本可直接运行、也可读入编辑器编辑
++ 修复原版 bug：文字内容中的 `//`（如网址 `http://...`）不再被误当注释截断
++ 注释行解析：编辑器读取脚本时能还原独立成行的 `//` 注释
+
+## 其它改进
+
++ **主题**：主题下拉第一项为 `Default`（Qt 原生样式，与原版 exe 外观一致），其余为 qt-material 皮肤；无效主题自动回退
++ **配置兼容**：读取旧版 `config.ini` 时缺失的键自动补默认值，不会崩溃
++ **一键启动**：`启动.bat` 自动清理干扰的 `PYTHONPATH` 环境变量、自动创建 venv 并按 腾讯云→阿里云→清华→官方 多镜像依次安装依赖；已预装好环境时秒开
++ `启动-调试.bat`：前台模式启动，报错直接显示在窗口中，便于排查
++ 脚本选择器与文件对话框兼容 `.txt` 与 `.json5`
++ **文件管理页「打开文件夹」**：文件管理对话框按钮区新增该按钮，一点即用资源管理器打开当前脚本所在目录并选中该文件（文件不存在时只打开 `scripts` 目录）
+
+## 已知限制
+
++ 屏幕取点依赖的坐标按物理像素记录，与原版回放逻辑一致；多屏 / 高 DPI 环境如遇偏差，请先用短脚本试跑验证
++ 录制含鼠标轨迹时精度设置与原版相同（主界面可调）
 
 # 安装
 
@@ -45,21 +88,21 @@
 
 ### 源码打包可执行文件
 
++ Windows
 ```
 1. 安装 Python3
-2. pip安装依赖
-- (Windows) pip install -r requirements-windows.txt
-- (Linux/MacOS) pip3 install -r requirements-universal.txt
-3. pip安装pyinstaller
--  pip install pyinstaller
-4. pyinstaller打包
-- (Windows) pyinstaller -F -w --add-data "./assets;assets" KeymouseGo.py
-- (Linux X11) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._xorg" --hidden-import "pynput.mouse._xorg" KeymouseGo.py
-- (Linux Wayland) pyinstaller -F -w --add-data "./assets:assets"  --hidden-import "pynput.keyboard._uinput" --hidden-import "pynput.mouse._uinput" KeymouseGo.py
-- (MacOS) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._darwin" --hidden-import "pynput.mouse._darwin" KeymouseGo.py
+2. pip install -r requirements-windows.txt
+3. pip install pyinstaller
+4. pyinstaller -F -w --add-data "./assets;assets" KeymouseGo.py
 ```
 
-打包完成后，可执行文件在项目路径的`dist`文件夹内。
++ Linux或Mac
+```
+1. 安装 Python3
+2. pip3 install -r requirements-universal.txt
+3. pip3 install pyinstaller
+4. pyinstaller -F -w --add-data "./assets:assets" KeymouseGo.py
+```
 
 # 使用方法
 
@@ -88,6 +131,18 @@
 > ./KeymouseGo scripts/0314_1452.txt --runtimes 3
 ```
 
+以200%的速度运行指定脚本:
+```
+> ./KeymouseGo scripts/0314_1452.txt -sp 200
+> ./KeymouseGo scripts/0314_1452.txt --speed 200
+```
+
+加载自定义扩展`MyExtension`运行指定脚本:
+```
+> ./KeymouseGo scripts/0314_1452.txt -m MyExtension
+> ./KeymouseGo scripts/0314_1452.txt --module MyExtension
+```
+
 ## 提示
 
 1、可设置脚本重复执行的次数，如果为 `0` 即为无限循环。
@@ -106,47 +161,51 @@
 
 8、由于程序速度受限，当输入的鼠标速度大于一定值时脚本将无法以预期的输入速度执行
 
-9、部分系统环境中，可能出现无法录制完整的鼠标事件的情况，请以管理员身份/root身份运行此工具即可正常使用。
+部分系统环境中，可能出现无法录制完整的鼠标事件的情况，请以管理员身份/root身份运行此工具即可正常使用。
 
-10、使用Mac的用户，需要确保程序在辅助功能白名单，如果使用打包的exec文件，则还需要确保终端也在辅助功能白名单。 如果app程序闪退，请尝试给予`~/.qt_material`目录下文件的写权限:
+使用Mac的用户，需要确保程序在辅助功能白名单，如果使用打包的exec文件，则还需要确保终端也在辅助功能白名单。 如果app程序闪退，请尝试给予`~/.qt_material`目录下文件的写权限:
 ```bash
 chmod -R 770 ~/.qt_material
 ```
 
-11、对于Linux/Mac用户，如果在以管理员身份运行后仍然存在无法录制或执行的问题，可以参考[pynput的文档](https://pynput.readthedocs.io/en/latest/limitations.html)
-
 ## 脚本语法说明
 > 演示屏幕分辨率为`1920 * 1080`
 
-脚本为 `json5` 格式，按顺序每个最内层的 json object 代表一个事件
-```json5
-{
-  scripts: [
-    // 开始运行 `3000ms` 后，在屏幕相对坐标 `(0.05208, 0.1852)`即 `(100,200)` 处 `按下鼠标右键`；
-    {type: "event", event_type: "EM", delay: 3000, action_type: "mouse right down", action: ["0.05208%", "0.1852%"]},
-    // 等待 `50ms` 后在相同位置 `抬起鼠标右键`；
-    // 横纵坐标为[-1, -1]时，表示在鼠标当前所在位置执行操作。
-    {type: "event", event_type: "EM", delay: 50, action_type: "mouse right up", action: [-1, -1]},
-    // 等待 `1000ms` 后 `按下f键`；
-    {type: "event", event_type: "EK", delay: 1000, action_type: "key down", action: [70, 'F', 0]},
-    // 等待 `50ms` 后 `抬起f键`；
-    {type: "event", event_type: "EK", delay: 50, action_type: "key up", action: [70, 'F', 0]},
-    // 等待 `100ms` 后，在屏幕相对坐标 `(0.2604, 0.4630)`即 `(500, 500)` 处 `按下鼠标左键`；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left down", action: ["0.2604%", "0.4630%"]},
-    // 等待 `100ms` 后，鼠标移动至相对坐标 `(0.2604, 0.5556)`即 `(500, 600)` 位置；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse move", action: ["0.2604%", "0.5556%"]},
-    // 等待 `100ms` 后，在屏幕相对坐标 `(0.3125, 0.5556)`即 `(600, 600)` 处 `抬起鼠标左键`；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left up", action: ["0.3125%", "0.5556%"]},
-    // 等待 `100ms` 后，在当前位置输入 `你好 world` 文字。
-    {type: "event", event_type: "EX", delay: 100, action_type: "input", action: "你好 world"}
-  ]
-}
+```
+[
+ [3000, "EM", "mouse right down", ["0.05208%", "0.1852%"]],    // 开始运行 `3000ms` 后，在屏幕相对坐标 `(0.05208, 0.1852)`即 `(100,200)` 处 `按下鼠标右键`；
+ [50,   "EM", "mouse right up",   ["0.05208%", "0.1852%"]],    // 等待 `50ms` 后在相同位置 `抬起鼠标右键`；
+ [1000, "EK", "key down",         [70, "F", 0]],                                   // 等待 `1000ms` 后 `按下f键`；
+ [50,   "EK", "key up",           [70, "F", 0]],                                   // 等待 `50ms` 后 `抬起f键`；
+ [100,  "EM", "mouse left down",  ["0.2604%", "0.4630%"]],      // 等待 `100ms` 后，在屏幕相对坐标 `(0.2604, 0.4630)`即 `(500, 500)` 处 `按下鼠标左键`；
+ [100,  "EM", "mouse move",       ["0.2604%", "0.5556%"]],       // 等待 `100ms` 后，鼠标移动至相对坐标 `(0.2604, 0.5556)`即 `(500, 600)` 位置；
+ [100,  "EM", "mouse left up",  ["0.3125%", "0.5556%"]],                   // 等待 `100ms` 后，在屏幕相对坐标 `(0.3125, 0.5556)`即 `(600, 600)` 处 `抬起鼠标左键`；
+ [100,  "EX", "input",            "你好 world"],                                   // 等待 `100ms` 后，在当前位置输入 `你好 world` 文字。
+]
 ```
 
+脚本为 `json` 格式，每一行代表一次动作：
++ 每行的第 1 个元素表示时间间隔，指的是本次动作与上一次动作之间相隔的时间，单位为毫秒。
++ 每行的第 2 个元素表示鼠标动作或是键盘动作：`EM` 为鼠标，`EK` 为键盘，`EX` 为其他拓展动作。
++ 每行的第 3 个元素表示动作的类型：
+  + `mouse left down` 为鼠标左键按下，`mouse left up` 为鼠标左键抬起，
+  + `mouse right down` 为鼠标右键按下，`mouse right up` 为鼠标右键抬起，
+  + `mouse middle down` 为鼠标中键按下， `mouse middle up` 为鼠标中键抬起，
+  + `mouse wheel up` 为鼠标滚轮上滑， `mouse wheel down` 为鼠标滚轮下滑，
+  + `key down` 为键盘按键按下，`key up` 为键盘按键抬起，
+  + `mouse move` 为鼠标滑过，`input` 输入文字。
++ 每行的第 4 个元素表示具体的动作参数
+  + 当为鼠标动作时，由两个子元素构成，分别为鼠标所在的屏幕位置的横纵坐标，
+  + 当为键盘动作时，由三个子元素构成，分别是（按键编号, 按键名, 拓展标记)，
+  + 当为输入文字动作时，为要输入的文字内容。
++ 每行 `//` 后的部分为注释内容。
++ 修改时请严格遵守格式，否则可能导致脚本无法运行，建议修改前先备份一下。
++ 横纵坐标为[-1, -1]时，表示在鼠标当前所在位置执行操作。
 
-## 高级功能
 
-功能的使用详见[wiki](https://github.com/taojy123/KeymouseGo/wiki/文档#脚本语法)
+## 自定义扩展
+
+功能的使用详见[wiki](https://github.com/taojy123/KeymouseGo/wiki/文档#扩展)
 
 
 # 关于作者
@@ -163,10 +222,136 @@ chmod -R 770 ~/.qt_material
 
 # 开源贡献者
 
-[![Contributors](https://contrib.rocks/image?repo=taojy123/keymousego)](https://github.com/taojy123/keymousego/graphs/contributors)
-
 如果您是开发爱好者，并对本项目感兴趣，欢迎参与项目的共同建设，您可以通过本项目的[**dev**](https://github.com/taojy123/KeymouseGo/tree/dev)分支查看目前的进度，并且可以向本项目的[**dev**](https://github.com/taojy123/KeymouseGo/tree/dev)分支提交 Pull request 来贡献代码。
+
+在此，特别感谢积极贡献者：
+
+<a href="https://github.com/Monomux"><img src="https://avatars.githubusercontent.com/u/70839036?s=80&v=4" height="80"></a>
+<a href="https://github.com/ZutJoe"><img src="https://avatars.githubusercontent.com/u/54732130?s=80&v=4" height="80"></a>
+
 
 感谢 JetBrains 免费提供开发工具
 
 <a href="https://www.jetbrains.com/?from=KeymouseGo"><img src="https://raw.githubusercontent.com/taojy123/KeymouseGo/master/jetbrains-variant-2.png" height="80"></a>
+
+----------------------
+
+# 更新说明
+
+暂时没法打包 `x86` 版本，32 位系统的同学请自行源码编译，或 [下载v1.5老版本](https://github.com/taojy123/KeymouseGo/releases/tag/v5.1) 使用
+
+## 可视化定制版（基于 v5.1）
+
++ 新增可视化脚本编辑器（生成器）：添加/编辑/排序/复制动作行，快捷组合，全屏取点，按位置插入且组合不拆分
++ 编辑器支持注释行：写入 `// 注释`，回放自动忽略，重读脚本可还原
++ 自实现 `pyWinhook` 兼容层（纯 ctypes 全局低级钩子），恢复录制功能与系统级全局热键，无需 VC++ 编译环境
++ 兼容旧版 json5 脚本格式；修复字符串内 `//` 被误判为注释的 bug
++ 主题新增 `Default`（Qt 原生样式）；配置读取更健壮；提供 `启动.bat` 一键启动与 `启动-调试.bat` 调试入口
++ 编辑器保存拆分「保存 / 另存为」：读脚本后「保存」直接写回原文件，「另存为」另存新文件
++ 编辑器新增「定位坐标」按钮：把鼠标指针移到选中鼠标步骤的坐标位置
+
+## v5.1
+
++ 支持在Linux和Mac环境下运行
++ 支持在多屏环境下运行(仅Windows)
++ 修复程序在执行连点操作时有概率崩溃的问题
++ 修复文件选择器选择脚本后选项卡未更新的问题
+
+## v5.0
+
++ 初步实现自定义扩展功能
++ 可调整提示音音量
++ 增加脚本重命名/编辑子窗口
++ 添加英文文档
++ 增加简单日志窗口
++ 适应高分辨率(在高分辨率情况下放大窗口)
+
+## v4.1
+
++ 添加 命令行运行能力
+
+
+## v4.0
+
++ 使用 PySide2 重写 UI
++ 快捷键支持鼠标中键与侧键
++ 相关 issue 提出的功能需求实现
++ 4.0 代码基本由 <a href="https://github.com/Monomux">Monomux</a> 贡献，KeymouseGo 的整体品质有了较大提升。感谢付出！
+  
+
+## v3.2.2
+
++ 修复了 input 事件无法输入内容的 bug
+
+## v3.2.1
+
++ 修复了中文注释无法解析的 bug
+
+
+## v3.2
+
++ 脚本文件中可使用 `//` 进行内容注释
++ 可录制鼠标轨迹（`mouse move` 事件），并可在软件中设置轨迹精度，填 0 即不录制轨迹。
+
+
+## v3.1
+
+针对这个 issue(https://github.com/taojy123/KeymouseGo/issues/39) 增加了两个功能点
+
++ 命令行启动模式中可以随时按下 `F9` 热键，来终止脚本运行
++ 模拟鼠标点击的脚本语句中可以设定坐标点为 `[-1, -1]`, 用以表示在鼠标当前位置直接点击
+
+
+## v3.0
+
+因为兼容 macOS 遇到的很大的阻碍，最终放弃跨平台，血泪史可参看这两个 issue:
+https://github.com/taojy123/KeymouseGo/issues/24
+https://github.com/moses-palmer/pynput/issues/55
+
++ 改回使用 `win32api` 来模拟事件，只支持 windows 系统
++ 解决了 `shift` + `上下左右` 的回放问题，见 https://github.com/taojy123/KeymouseGo/issues/27
++ 增加了录制鼠标路径功能，需求来源 https://github.com/taojy123/KeymouseGo/issues/33
++ 增加了文字输入功能，需求来源 https://github.com/taojy123/KeymouseGo/issues/34
++ 因为使用了 `win32api`，不需要再手动设置屏幕缩放比例了
++ 录制脚本语法有部分改动，不向前兼容
+
+
+## v2.2
++ 优化了脚本格式，将动作时间间隔，放到每行脚本的首位，逻辑更加合理
++ 默认录制的第一个动作不加时间间隔，即按下启动按钮后立即执行第一个动作
++ 如果重复多次执行，可修改脚本中第一个动作的时间（单位毫秒）来决定每轮动作之间的相隔时间
+
+
+## v2.1
++ 增加了屏幕缩放配置，兼容了修改过屏幕缩放比例的 win10 系统
++ 优化代码，兼容 `Python3`
+
+## v2.0
++ 代码优化重构
++ 使用 `pynput` 实现动作捕捉和执行，不再需要安装 `pywin32` 和 `pyhook`
++ 兼容 macOS (需要在隐私设置中允许程序控制电脑)
++ `pynput` 似乎不兼容 WinXP，暂时没法打包 `x86` 版本
+
+## v1.5
++ 修复自定义缩放后录制定位偏移 Bug
+
+## v1.4
++ 增加命令行运行方式
+
+## v1.3
++ Bug 修复
+
+## v1.2
++ UI 更新
++ 移除了 `后台模式`
++ 简化了录制脚本，增强了可读性
++ 脚本文件名优化，可录制多个脚本，避免误操作覆盖了辛辛苦苦录制的脚本
++ 可自定义 `启动热键` 和 `终止热键`
+
+
+
+
+
+
+
+

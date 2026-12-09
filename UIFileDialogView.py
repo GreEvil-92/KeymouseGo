@@ -17,14 +17,14 @@ class Ui_Dialog(object):
     def setupUi(self, Dialog):
         if not Dialog.objectName():
             Dialog.setObjectName(u"Dialog")
-        Dialog.resize(313, 111)
+        Dialog.resize(432, 111)
         Dialog.setWindowTitle('File Manage')
         icon = QIcon()
         icon.addFile(u":/pic/Mondrian.png", QSize(), QIcon.Normal, QIcon.Off)
         Dialog.setWindowIcon(icon)
         self.formLayoutWidget = QWidget(Dialog)
         self.formLayoutWidget.setObjectName(u"formLayoutWidget")
-        self.formLayoutWidget.setGeometry(QRect(10, 10, 291, 41))
+        self.formLayoutWidget.setGeometry(QRect(10, 10, 410, 41))
         self.formLayout = QFormLayout(self.formLayoutWidget)
         self.formLayout.setObjectName(u"formLayout")
         self.formLayout.setContentsMargins(0, 0, 0, 0)
@@ -40,7 +40,7 @@ class Ui_Dialog(object):
 
         self.horizontalLayoutWidget = QWidget(Dialog)
         self.horizontalLayoutWidget.setObjectName(u"horizontalLayoutWidget")
-        self.horizontalLayoutWidget.setGeometry(QRect(10, 60, 291, 31))
+        self.horizontalLayoutWidget.setGeometry(QRect(10, 60, 410, 31))
         self.horizontalLayout = QHBoxLayout(self.horizontalLayoutWidget)
         self.horizontalLayout.setObjectName(u"horizontalLayout")
         self.horizontalLayout.setContentsMargins(0, 0, 0, 0)
@@ -59,6 +59,11 @@ class Ui_Dialog(object):
 
         self.horizontalLayout.addWidget(self.rename)
 
+        self.open_folder = QPushButton(self.horizontalLayoutWidget)
+        self.open_folder.setObjectName(u"open_folder")
+
+        self.horizontalLayout.addWidget(self.open_folder)
+
 
         self.retranslateUi(Dialog)
 
@@ -72,5 +77,6 @@ class Ui_Dialog(object):
         self.choice.setText(QCoreApplication.translate("Dialog", u"choice", None))
         self.edit.setText(QCoreApplication.translate("Dialog", u"edit", None))
         self.rename.setText(QCoreApplication.translate("Dialog", u"rename", None))
+        self.open_folder.setText(QCoreApplication.translate("Dialog", u"打开文件夹", None))
     # retranslateUi
 

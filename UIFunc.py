@@ -1,39 +1,62 @@
 # -*- encoding:utf-8 -*-
 import datetime
-from typing import List
-
-import json5
+import json
 import os
+import re
 import sys
 import threading
+import traceback
 import platform
 import locale
-import Recorder
+try:
+    import Recorder
+    RECORDER_READY = True
+    RECORDER_ERROR = ''
+except Exception as _recorder_err:  # 典型情况：没装 pyWinhook（需要编译环境）
+    RECORDER_READY = False
+    RECORDER_ERROR = str(_recorder_err)
 
+    class _NoopRecorder:
+        """录制不可用时的占位实现，保证界面和回放功能照常工作"""
+
+        @staticmethod
+        def setuphook(*args, **kwargs):
+            pass
+
+        @staticmethod
+        def set_callback(*args, **kwargs):
+            pass
+
+        @staticmethod
+        def set_interval(*args, **kwargs):
+            pass
+
+    Recorder = _NoopRecorder()
+from importlib.machinery import SourceFileLoader
 from PySide6.QtGui import QTextCursor
 from qt_material import list_themes, QtStyleTools
 from PySide6.QtCore import *
-from PySide6.QtWidgets import QMainWindow, QApplication, QMessageBox
+from PySide6.QtWidgets import QMainWindow, QApplication, QPushButton
 from PySide6.QtMultimedia import QSoundEffect
 from loguru import logger
 
 from Event import ScriptEvent, flag_multiplemonitor
-from Plugin.Manager import PluginManager
 from UIView import Ui_UIView
+from assets.plugins.ProcessException import *
+from ScriptFormat import strip_comment, loads_tolerant, legacy_scripts_to_list
 
 from KeymouseGo import to_abs_path
-from Util.RunScriptClass import RunScriptClass
-from Util.Global import State
-from Util.ClickedLabel import Label
 
+mutex = QMutex()
+cond = QWaitCondition()
 
 os.environ['QT_ENABLE_HIGHDPI_SCALING'] = "1"
-# if platform.system() == 'Windows':
-#     HOT_KEYS = ['F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
-#                 'XButton1', 'XButton2', 'Middle']
-# else:
-#     HOT_KEYS = ['F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
-#                 'Middle']
+if platform.system() == 'Windows':
+    HOT_KEYS = ['F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+                'XButton1', 'XButton2', 'Middle']
+else:
+    HOT_KEYS = ['F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+                'Middle']
 
 logger.remove()
 if sys.stdout is not None:
@@ -41,6 +64,8 @@ if sys.stdout is not None:
                level='DEBUG')
 logger.add(to_abs_path('logs', '{time}.log'), rotation='20MB', backtrace=True, diagnose=True,
            level='INFO')
+if not RECORDER_READY:
+    logger.warning('录制模块不可用（{0}），只能用「生成器」或回放已有脚本'.format(RECORDER_ERROR))
 
 
 def get_assets_path(*paths):
@@ -62,7 +87,8 @@ def get_script_list_from_dir():
     if not os.path.exists(to_abs_path('scripts')):
         os.mkdir(to_abs_path('scripts'))
     scripts = os.listdir(to_abs_path('scripts'))[::-1]
-    scripts = list(filter(lambda s: s.endswith('.txt') or s.endswith('.json5'), scripts))
+    # 除了 v5 的 .txt，也把旧版的 json5 脚本一并列出来
+    scripts = list(filter(lambda s: s.lower().endswith(('.txt', '.json5', '.json')), scripts))
 
 
 def update_script_map():
@@ -71,9 +97,8 @@ def update_script_map():
     for (i, item) in enumerate(scripts):
         scripts_map[item] = i
 
-class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
-    updateStateSignal: Signal = Signal(State)
 
+class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
     def __init__(self, app):
         global scripts
 
@@ -85,14 +110,12 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
 
         self.app = app
 
-        self.state = State(State.IDLE)
-
         self.config = self.loadconfig()
 
         self.setFocusPolicy(Qt.NoFocus)
 
         self.trans = QTranslator(self)
-        self.choice_language.addItems(['简体中文', 'English', '繁體中文'])
+        self.choice_language.addItems(['简体中文', 'English'])
         self.choice_language.currentTextChanged.connect(self.onchangelang)
 
         # 获取默认的地区设置
@@ -107,26 +130,41 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
         if self.scripts:
             self.choice_script.setCurrentIndex(0)
 
-        PluginManager.reload()
+        self.choice_extension.addItems(['Extension'])
+        if not os.path.exists(to_abs_path('plugins')):
+            os.mkdir(to_abs_path('plugins'))
+        for i in os.listdir(to_abs_path('plugins')):
+            if i[-3:] == '.py':
+                self.choice_extension.addItems([i[:-3]])
 
-        # Config
-        self.choice_theme.addItems(['Default'])
+        # 第一个 Default 表示不套用 qt-material 皮肤，使用 Qt 原生样式
+        self.choice_theme.addItem('Default')
         self.choice_theme.addItems(list_themes())
-        # self.choice_theme.addItems(PluginManager.resources_paths)
-        self.stimes.setValue(int(self.config.value("Config/LoopTimes")))
-        self.mouse_move_interval_ms.setValue(int(self.config.value("Config/Precision")))
-        self.choice_theme.setCurrentText(self.config.value("Config/Theme"))
+        self.choice_start.addItems(HOT_KEYS)
+        self.choice_stop.addItems(HOT_KEYS)
+        self.choice_record.addItems(HOT_KEYS)
+        self.choice_start.setCurrentIndex(self._conf_int("Config/StartHotKeyIndex", 3))
+        self.choice_stop.setCurrentIndex(self._conf_int("Config/StopHotKeyIndex", 6))
+        self.choice_record.setCurrentIndex(self._conf_int("Config/RecordHotKeyIndex", 7))
+        self.stimes.setValue(self._conf_int("Config/LoopTimes", 1))
+        self.mouse_move_interval_ms.setValue(self._conf_int("Config/Precision", 200))
+        self.execute_speed.setValue(self._conf_int("Config/ExecuteSpeed", 100))
+        self.choice_extension.setCurrentText(self.config.value("Config/Extension") or 'Extension')
+        theme = self.config.value("Config/Theme")
+        if theme:
+            self.choice_theme.setCurrentText(theme)
         if self.config.value('Config/Script') is not None and self.config.value('Config/Script') in self.scripts:
             self.choice_script.setCurrentText(self.config.value('Config/Script'))
+        self.choice_start.currentIndexChanged.connect(self.onconfigchange)
+        self.choice_stop.currentIndexChanged.connect(self.onconfigchange)
+        self.choice_record.currentIndexChanged.connect(self.onconfigchange)
         self.stimes.valueChanged.connect(self.onconfigchange)
+        self.execute_speed.valueChanged.connect(self.onconfigchange)
         self.mouse_move_interval_ms.valueChanged.connect(self.onconfigchange)
         self.mouse_move_interval_ms.valueChanged.connect(Recorder.set_interval)
+        self.choice_extension.currentIndexChanged.connect(self.onconfigchange)
         self.choice_theme.currentTextChanged.connect(self.onchangetheme)
         self.choice_script.currentTextChanged.connect(self.onconfigchange)
-        self.hotkey_stop.setText(self.config.value("Config/StopHotKey"))
-        self.hotkey_start.setText(self.config.value("Config/StartHotKey"))
-        self.hotkey_record.setText(self.config.value("Config/RecordHotKey"))
-
 
         self.onchangetheme()
 
@@ -139,138 +177,159 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
             lambda: self.player.setVolume(
                 self.volumeSlider.value()/100.0))
 
+        self.running = False
+        self.recording = False
         self.record = []
+
+        # for pause-resume feature
+        self.paused = False
+
+        # Pause-Resume Record
+        self.pauserecord = False
 
         self.actioncount = 0
 
         # For better thread control
         self.runthread = None
+        self.is_broken_or_finish = True
 
         self.btrun.clicked.connect(self.OnBtrunButton)
         self.btrecord.clicked.connect(self.OnBtrecordButton)
         self.btpauserecord.clicked.connect(self.OnPauseRecordButton)
         self.bt_open_script_files.clicked.connect(self.OnBtOpenScriptFilesButton)
+
+        # 可视化脚本生成器：脚本下拉框右侧的入口 + 顶部「工具」菜单
+        self.bt_visual_editor = QPushButton('生成器', self.groupBox_2)
+        self.bt_visual_editor.setFixedWidth(62)
+        self.bt_visual_editor.setToolTip('可视化脚本编辑器（Ctrl+E）：点选坐标、填动作，不用手写脚本')
+        self.bt_visual_editor.clicked.connect(self.OnVisualEditorButton)
+        self.gridLayout.addWidget(self.bt_visual_editor, 0, 2, 1, 1)
+        self.gridLayout.setColumnStretch(2, 0)
+
+        self.menu_tools = self.menubar.addMenu('工具')
+        self.action_visual_editor = self.menu_tools.addAction('可视化脚本编辑器')
+        self.action_visual_editor.setShortcut('Ctrl+E')
+        self.action_visual_editor.triggered.connect(self.OnVisualEditorButton)
+
+        if not RECORDER_READY:
+            # 没有 pyWinhook 时只能生成/回放脚本，录制按钮直接禁用并说明原因
+            self.btrecord.setEnabled(False)
+            self.btrecord.setToolTip('录制不可用：缺少 pyWinhook（%s）\n可以改用「生成器」制作脚本' % RECORDER_ERROR)
+            self.tnumrd.setText('录制不可用（缺少 pyWinhook），可用「生成器」制作脚本')
+
+        self.choice_record.installEventFilter(self)
         self.choice_language.installEventFilter(self)
+        self.choice_stop.installEventFilter(self)
         self.choice_script.installEventFilter(self)
+        self.choice_start.installEventFilter(self)
         self.btrun.installEventFilter(self)
         self.btrecord.installEventFilter(self)
         self.btpauserecord.installEventFilter(self)
         self.bt_open_script_files.installEventFilter(self)
+        self.choice_extension.installEventFilter(self)
 
-        # 组合键缓冲池，[ctrl,shift,alt,cmd/start/win]可用作组合键，但不能单独用作启动热键
-        self.keys_pool: List[str] = []
-        self.hotkey_set_btn = None
-        self.hotkey_stop.clicked.connect(lambda: self.OnHotkeyButton(self.hotkey_stop))
-        self.hotkey_start.clicked.connect(lambda: self.OnHotkeyButton(self.hotkey_start))
-        self.hotkey_record.clicked.connect(lambda: self.OnHotkeyButton(self.hotkey_record))
+        self.extension = None
 
-        # 热键引发状态转移
-        def check_hotkeys(key_name):
-            if key_name in Recorder.globals.key_combination_trigger:
-                if self.state == State.SETTING_HOT_KEYS:
-                    self.hotkey_set_btn.setText('+'.join(self.keys_pool))
-                return False
-            key_name = '+'.join([*self.keys_pool, key_name])
+        # 热键响应逻辑
+        def hotkeymethod(key_name):
+            start_index = self.choice_start.currentIndex()
+            stop_index = self.choice_stop.currentIndex()
+            record_index = self.choice_record.currentIndex()
+            # Predict potential conflict
+            if start_index == stop_index:
+                stop_index = (stop_index + 1) % len(HOT_KEYS)
+                self.choice_stop.setCurrentIndex(stop_index)
+            if start_index == record_index:
+                record_index = (record_index + 1) % len(HOT_KEYS)
+                if record_index == stop_index:
+                    record_index = (record_index + 1) % len(HOT_KEYS)
+                self.choice_record.setCurrentIndex(record_index)
+            start_name = HOT_KEYS[start_index].lower()
+            stop_name = HOT_KEYS[stop_index].lower()
+            record_name = HOT_KEYS[record_index].lower()
 
-            if self.state == State.SETTING_HOT_KEYS:
-                for btn in [self.hotkey_start, self.hotkey_record, self.hotkey_stop]:
-                    if btn is not self.hotkey_set_btn and btn.text() != '' and btn.text() == key_name:
-                        self.keys_pool.clear()
-                        self.hotkey_set_btn.setText('')
-                        self.update_state(State.IDLE)
-                        return False
-                self.hotkey_set_btn.setText(key_name)
-                self.update_state(State.IDLE)
-                self.onconfigchange()
-                return False
-
-            start_name = self.hotkey_start.text()
-            stop_name = self.hotkey_stop.text()
-            record_name = self.hotkey_record.text()
-
-            if key_name == start_name:
-                if self.state == State.IDLE:
-                    logger.debug('{0} host start'.format(key_name))
-                    self.OnBtrunButton()
-                elif self.state == State.RUNNING:
-                    logger.info('Script pause')
-                    logger.debug('{0} host pause'.format(key_name))
-                    self.runthread.set_pause()
-                    self.update_state(State.PAUSE_RUNNING)
-                elif self.state == State.PAUSE_RUNNING:
+            if key_name == start_name and not self.running and not self.recording:
+                logger.info('Script start')
+                self.textlog.clear()
+                self.runthread = RunScriptClass(self)
+                self.runthread.start()
+                self.is_broken_or_finish = False
+                logger.debug('{0} host start'.format(key_name))
+            elif key_name == start_name and self.running and not self.recording:
+                if self.paused:
                     logger.info('Script resume')
+                    self.paused = False
                     self.runthread.resume()
                     logger.debug('{0} host resume'.format(key_name))
-                    self.update_state(State.RUNNING)
-            elif key_name == stop_name:
-                if self.state == State.RUNNING or self.state == State.PAUSE_RUNNING:
-                    logger.info('Script stop')
-                    self.tnumrd.setText('broken')
-                    self.runthread.resume()
-                    logger.debug('{0} host stop'.format(key_name))
-                    self.update_state(State.IDLE)
-                elif self.state == State.RECORDING or self.state == State.PAUSE_RECORDING:
+                else:
+                    logger.info('Script pause')
+                    self.paused = True
+                    self.runthread.eventPause = True
+                    logger.debug('{0} host pause'.format(key_name))
+            elif key_name == stop_name and self.running and not self.recording:
+                logger.info('Script stop')
+                self.tnumrd.setText('broken')
+                self.is_broken_or_finish = True
+                if self.paused:
+                    self.paused = False
+                self.runthread.resume()
+                logger.debug('{0} host stop'.format(key_name))
+            elif key_name == stop_name and self.recording:
+                self.recordMethod()
+                logger.info('Record stop')
+                logger.debug('{0} host stop record'.format(key_name))
+            elif key_name == record_name and not self.running:
+                if not self.recording:
                     self.recordMethod()
-                    logger.info('Record stop')
-                    logger.debug('{0} host stop record'.format(key_name))
-            elif key_name == record_name:
-                if self.state == State.RECORDING:
-                    self.pauseRecordMethod()
-                    logger.debug('{0} host pause record'.format(key_name))
-                elif self.state == State.PAUSE_RECORDING:
-                    self.pauseRecordMethod()
-                    logger.debug('{0} host resume record'.format(key_name))
-                elif self.state == State.IDLE:
-                    self.recordMethod()
+                    # logger.info('Record start')
                     logger.debug('{0} host start record'.format(key_name))
+                else:
+                    self.pauseRecordMethod()
+                    # logger.info('Record pause')
+                    logger.debug('{0} host pause record'.format(key_name))
             return key_name in [start_name, stop_name, record_name]
 
         @Slot(ScriptEvent)
         def on_record_event(event: ScriptEvent):
             # 判断mouse热键
             if event.event_type == "EM":
-                name = event.action_type
-                if 'mouse x1 down' == name and check_hotkeys('xbutton1'):
+                name = event.message
+                if 'mouse x1 down' == name and hotkeymethod('xbutton1'):
                     return
-                elif 'mouse x2 down' == name and check_hotkeys('xbutton2'):
+                elif 'mouse x2 down' == name and hotkeymethod('xbutton2'):
                     return
-                elif 'mouse middle down' == name and check_hotkeys('middle'):
+                elif 'mouse middle down' == name and hotkeymethod('middle'):
                     return
             else:
-                key_name = event.action[1].lower()
-                if event.action_type == 'key down':
-                    if key_name in Recorder.globals.key_combination_trigger and len(self.keys_pool) < 3 and key_name not in self.keys_pool:
-                        self.keys_pool.append(key_name)
+                key_name = event.action[1]
+                if event.message == 'key down':
                     # listen for start/stop script
                     # start_name = 'f6'  # as default
                     # stop_name = 'f9'  # as default
-                    check_hotkeys(key_name)
-                elif event.action_type == 'key up':
-                    if key_name in Recorder.globals.key_combination_trigger and key_name in self.keys_pool:
-                        self.keys_pool.remove(key_name)
-                        check_hotkeys(key_name)
+                    hotkeymethod(key_name.lower())
                 # 不录制热键
-                for btn in [self.hotkey_start, self.hotkey_record, self.hotkey_stop]:
-                    if key_name == btn.text():
-                        return
+                if key_name in HOT_KEYS:
+                    return
             # 录制事件
-            if self.state == State.RECORDING:
-                if event.event_type == 'EM' and not flag_multiplemonitor:
-                    tx, ty = event.action
-                    event.action = ['{0}%'.format(tx), '{0}%'.format(ty)]
-                event_dict = event.__dict__
-                event_dict['type'] = 'event'
-                # PluginManager.call_record(event_dict)
-                self.record.append(event_dict)
-                self.actioncount = self.actioncount + 1
-                text = '%d actions recorded' % self.actioncount
-                logger.debug('Recorded %s' % event)
-                self.tnumrd.setText(text)
-                self.textlog.append(str(event))
-        logger.debug('Initialize at thread ' + str(QThread.currentThread()))
+            if not (not self.recording or self.running or self.pauserecord):
+                if self.extension.onrecord(event, self.actioncount):
+                    if event.event_type == 'EM' and not flag_multiplemonitor:
+                        record = [event.delay, event.event_type, event.message]
+                        tx, ty = event.action
+                        record.append(['{0}%'.format(tx), '{0}%'.format(ty)])
+                    else:
+                        record = [event.delay, event.event_type, event.message,
+                                  event.action]
+                    if event.addon:
+                        record.append(event.addon)
+                    self.record.append(record)
+                    self.actioncount = self.actioncount + 1
+                    text = '%d actions recorded' % self.actioncount
+                    logger.debug('Recorded %s' % event)
+                    self.tnumrd.setText(text)
+        logger.debug('Initialize at thread ' + str(threading.currentThread()))
         Recorder.setuphook()
         Recorder.set_callback(on_record_event)
-        Recorder.set_cursor_pose_change(self.cursor_pos_change)
         Recorder.set_interval(self.mouse_move_interval_ms.value())
 
     def eventFilter(self, watched, event: QEvent):
@@ -281,13 +340,15 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
         return super(UIFunc, self).eventFilter(watched, event)
 
     def onconfigchange(self):
+        self.config.setValue("Config/StartHotKeyIndex", self.choice_start.currentIndex())
+        self.config.setValue("Config/StopHotKeyIndex", self.choice_stop.currentIndex())
+        self.config.setValue("Config/RecordHotKeyIndex", self.choice_record.currentIndex())
         self.config.setValue("Config/LoopTimes", self.stimes.value())
         self.config.setValue("Config/Precision", self.mouse_move_interval_ms.value())
+        self.config.setValue("Config/ExecuteSpeed", self.execute_speed.value())
+        self.config.setValue("Config/Extension", self.choice_extension.currentText())
         self.config.setValue("Config/Theme", self.choice_theme.currentText())
         self.config.setValue("Config/Script", self.choice_script.currentText())
-        self.config.setValue("Config/StartHotKey", self.hotkey_start.text())
-        self.config.setValue("Config/StopHotKey", self.hotkey_stop.text())
-        self.config.setValue("Config/RecordHotKey", self.hotkey_record.text())
 
     def onchangelang(self):
         global scripts_map
@@ -302,37 +363,40 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
             _app = QApplication.instance()
             _app.installTranslator(self.trans)
             self.retranslateUi(self)
-        elif self.choice_language.currentText() == '繁體中文':
-            self.trans.load(get_assets_path('i18n', 'zh-tw'))
-            _app = QApplication.instance()
-            _app.installTranslator(self.trans)
-            self.retranslateUi(self)
         self.retranslateUi(self)
-        self.hotkey_stop.setText(self.config.value("Config/StopHotKey"))
-        self.hotkey_start.setText(self.config.value("Config/StartHotKey"))
-        self.hotkey_record.setText(self.config.value("Config/RecordHotKey"))
 
     def onchangetheme(self):
         theme = self.choice_theme.currentText()
         if theme == 'Default':
-            self.apply_stylesheet(self.app, theme='default')
-        else:
+            # 恢复 Qt 原生样式
+            self.app.setStyleSheet('')
+            self.config.setValue("Config/Theme", theme)
+            return
+        try:
             self.apply_stylesheet(self.app, theme=theme)
+        except Exception as e:
+            # 旧版 config.ini 里的 Theme 可能是 Default 之类的无效值
+            logger.warning('Apply theme "{0}" failed: {1}'.format(theme, e))
+            fallback = 'light_cyan_500.xml'
+            self.choice_theme.blockSignals(True)
+            self.choice_theme.setCurrentText(fallback)
+            self.choice_theme.blockSignals(False)
+            try:
+                self.apply_stylesheet(self.app, theme=fallback)
+            except Exception as e2:
+                logger.error('Fallback theme failed: {0}'.format(e2))
         self.config.setValue("Config/Theme", self.choice_theme.currentText())
 
-    @Slot(str)
     def playtune(self, filename: str):
         self.player.setSource(QUrl.fromLocalFile(get_assets_path('sounds', filename)))
         self.player.play()
 
     def closeEvent(self, event):
         self.config.sync()
-        Recorder.dispose()
-        if self.state == State.PAUSE_RUNNING:
-            self.update_state(State.RUNNING)
-        elif self.state == State.PAUSE_RECORDING:
-            self.update_state(State.RECORDING)
-        if self.runthread:
+        if self.running:
+            self.is_broken_or_finish = True
+            if self.paused:
+                self.paused = False
             self.runthread.resume()
         event.accept()
 
@@ -340,14 +404,26 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
         if not os.path.exists(to_abs_path('config.ini')):
             with open(to_abs_path('config.ini'), 'w', encoding='utf-8') as f:
                 f.write('[Config]\n'
-                        'StartHotKey=f6\n'
-                        'StopHotKey=f9\n'
-                        'RecordHotKey=f10\n'
+                        'StartHotKeyIndex=3\n'
+                        'StopHotKeyIndex=6\n'
+                        'RecordHotKeyIndex=7\n'
                         'LoopTimes=1\n'
                         'Precision=200\n'
+                        'ExecuteSpeed=100\n'
                         'Language=zh-cn\n'
-                        'Theme=Default\n')
+                        'Extension=Extension\n'
+                        'Theme=light_cyan_500.xml\n')
         return QSettings(to_abs_path('config.ini'), QSettings.IniFormat)
+
+    def _conf_int(self, key, default=0, low=0, high=None):
+        """读整数配置，缺失或写错（例如旧版 config.ini）时用默认值，避免启动崩溃"""
+        try:
+            value = int(self.config.value(key))
+        except (TypeError, ValueError):
+            return default
+        if high is not None:
+            value = min(max(value, low), high)
+        return value
 
     def get_script_path(self):
         i = self.choice_script.currentIndex()
@@ -360,9 +436,9 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
 
     def new_script_path(self):
         now = datetime.datetime.now()
-        script = '%s.json5' % now.strftime('%m%d_%H%M')
+        script = '%s.txt' % now.strftime('%m%d_%H%M')
         if script in self.scripts:
-            script = '%s.json5' % now.strftime('%m%d_%H%M%S')
+            script = '%s.txt' % now.strftime('%m%d_%H%M%S')
         self.scripts.insert(0, script)
         update_script_map()
         self.choice_script.clear()
@@ -371,15 +447,15 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
         return self.get_script_path()
 
     def pauseRecordMethod(self):
-        if self.state == State.PAUSE_RECORDING:
+        if self.pauserecord:
             logger.info('Record resume')
+            self.pauserecord = False
             self.btpauserecord.setText(QCoreApplication.translate("UIView", 'Pause', None))
-            self.update_state(State.RECORDING)
-        elif self.state == State.RECORDING:
+        else:
             logger.info('Record pause')
+            self.pauserecord = True
             self.btpauserecord.setText(QCoreApplication.translate("UIView", 'Continue', None))
             self.tnumrd.setText('record paused')
-            self.update_state(State.PAUSE_RECORDING)
 
     def OnPauseRecordButton(self):
         self.pauseRecordMethod()
@@ -394,92 +470,389 @@ class UIFunc(QMainWindow, Ui_UIView, QtStyleTools):
         self.bt_open_script_files.setDisabled(True)
         self.btrecord.setDisabled(True)
         self.btrun.setDisabled(True)
-        self.hotkey_start.setDisabled(True)
-        self.hotkey_stop.setDisabled(True)
-        self.hotkey_record.setDisabled(True)
         file_dialog.show()
         self.bt_open_script_files.setDisabled(False)
         self.btrecord.setDisabled(False)
         self.btrun.setDisabled(False)
-        self.hotkey_start.setEnabled(True)
-        self.hotkey_stop.setEnabled(True)
-        self.hotkey_record.setEnabled(True)
         # 重新设置的为点击按钮时, 所处的位置
         self.choice_script.clear()
         self.choice_script.addItems(scripts)
         self.choice_script.setCurrentIndex(scripts_map['current_index'])
 
+    def OnVisualEditorButton(self):
+        """打开可视化脚本编辑器；保存后自动刷新脚本列表并选中新脚本"""
+        if self.running or self.recording:
+            logger.warning('Running or recording, cannot open visual editor')
+            self.tnumrd.setText('please stop running/recording first')
+            return
+
+        from UIVisualEditor import VisualEditor
+
+        dialog = VisualEditor(self,
+                              scripts_dir=to_abs_path('scripts'),
+                              current_script=self.choice_script.currentText())
+        dialog.scriptSaved.connect(self.reload_script_list)
+        dialog.exec()
+        self.activateWindow()
+
+    @Slot(str)
+    def reload_script_list(self, select_name=''):
+        """重新扫描 scripts 目录，刷新下拉框（可视化编辑器保存脚本后调用）"""
+        global scripts, scripts_map
+
+        get_script_list_from_dir()
+        update_script_map()
+        self.scripts = scripts
+        self.choice_script.blockSignals(True)
+        self.choice_script.clear()
+        self.choice_script.addItems(self.scripts)
+        self.choice_script.blockSignals(False)
+        if select_name and select_name in self.scripts:
+            self.choice_script.setCurrentText(select_name)
+            self.config.setValue('Config/Script', select_name)
+            logger.info('Script list refreshed, selected: %s' % select_name)
+        elif self.scripts:
+            self.choice_script.setCurrentIndex(0)
+
     def recordMethod(self):
-        if self.state == State.RECORDING or self.state == State.PAUSE_RECORDING:
+        if not RECORDER_READY:
+            logger.warning('Recorder not available: {0}'.format(RECORDER_ERROR))
+            self.tnumrd.setText('录制不可用（缺少 pyWinhook）')
+            return
+        if self.recording:
             logger.info('Record stop')
+            self.recording = False
+            output = json.dumps(self.record, indent=1, ensure_ascii=False)
+            output = output.replace('\r\n', '\n').replace('\r', '\n')
+            output = output.replace('\n   ', '').replace('\n  ', '')
+            output = output.replace('\n ]', ']')
             with open(self.new_script_path(), 'w', encoding='utf-8') as f:
-                json5.dump({"scripts": self.record}, indent=2, ensure_ascii=False, fp=f)
+                f.write(output)
             self.btrecord.setText(QCoreApplication.translate("UIView", 'Record', None))
             self.tnumrd.setText('finished')
             self.record = []
+            self.btpauserecord.setEnabled(False)
+            self.btrun.setEnabled(True)
             self.actioncount = 0
+            self.pauserecord = False
             self.choice_script.setCurrentIndex(0)
             self.btpauserecord.setText(QCoreApplication.translate("UIView", 'Pause Record', None))
-            self.update_state(State.IDLE)
-        elif self.state == State.IDLE:
+        else:
+            self.extension = RunScriptClass.getextension(self.choice_extension.currentText(),
+                                                         runtimes=self.stimes.value(),
+                                                         speed=self.execute_speed.value())
             logger.info('Record start')
             self.textlog.clear()
+            self.recording = True
             status = self.tnumrd.text()
             if 'running' in status or 'recorded' in status:
                 return
             self.btrecord.setText(QCoreApplication.translate("UIView", 'Finish', None))
             self.tnumrd.setText('0 actions recorded')
             self.record = []
-            self.update_state(State.RECORDING)
+            self.btpauserecord.setEnabled(True)
+            self.btrun.setEnabled(False)
 
     def OnBtrecordButton(self):
-        if self.state == State.RECORDING or self.state == State.PAUSE_RECORDING:
+        if self.recording:
             self.record = self.record[:-2]
         self.recordMethod()
 
     def OnBtrunButton(self):
         logger.info('Script start')
+        logger.debug('Script start by btn')
         self.textlog.clear()
-        self.update_state(State.RUNNING)
-        if self.runthread:
-            self.updateStateSignal.disconnect()
         self.runthread = RunScriptClass(self)
         self.runthread.start()
+        self.is_broken_or_finish = False
 
-    def update_state(self, state):
-        self.state = state
-        if state != State.SETTING_HOT_KEYS or state != State.RECORDING or state != State.PAUSE_RECORDING:
-            self.updateStateSignal.emit(self.state)
-        if state == State.IDLE:
-            self.hotkey_start.setEnabled(True)
-            self.hotkey_stop.setEnabled(True)
-            self.hotkey_record.setEnabled(True)
-            self.btrun.setEnabled(True)
-            self.btrecord.setEnabled(True)
-            self.btpauserecord.setEnabled(False)
-        elif state == State.RUNNING or state == State.PAUSE_RUNNING or state == State.SETTING_HOT_KEYS:
-            self.hotkey_start.setEnabled(False)
-            self.hotkey_stop.setEnabled(False)
-            self.hotkey_record.setEnabled(False)
-            self.btrun.setEnabled(False)
-            self.btrecord.setEnabled(False)
-            self.btpauserecord.setEnabled(False)
-        elif state == State.RECORDING or state == State.PAUSE_RECORDING:
-            self.hotkey_start.setEnabled(False)
-            self.hotkey_stop.setEnabled(False)
-            self.hotkey_record.setEnabled(False)
-            self.btrun.setEnabled(False)
-            self.btrecord.setEnabled(True)
-            self.btpauserecord.setEnabled(True)
 
-    def OnHotkeyButton(self, btn_obj: QObject):
-        self.hotkey_set_btn = btn_obj
-        self.update_state(State.SETTING_HOT_KEYS)
+class RunScriptClass(QThread):
+    logSignal = Signal(str)
+    tnumrdSignal = Signal(str)
+    btnSignal = Signal(bool)
 
-    @Slot(bool)
-    def handle_runscript_status(self, succeed):
-        self.update_state(State.IDLE)
+    def __init__(self, frame: UIFunc):
+        super().__init__()
+        logger.debug('Thread created at thread' + str(threading.currentThread()))
+        self.frame = frame
+        self.eventPause = False
 
-    @Slot(tuple)
-    def cursor_pos_change(self, pos):
-        self.label_cursor_pos.setText(f'Cursor pos: {pos}')
+        # 更新控件的槽函数
+        self.logSignal.connect(frame.textlog.append)
+        self.tnumrdSignal.connect(frame.tnumrd.setText)
+        self.btnSignal.connect(frame.btrun.setEnabled)
+        if RECORDER_READY:
+            self.btnSignal.connect(frame.btrecord.setEnabled)
+
+    def pause(self):
+        mutex.lock()
+        cond.wait(mutex)
+        mutex.unlock()
+
+    def sleep(self, msecs: int):
+        mutex.lock()
+        cond.wait(mutex, QDeadlineTimer(int(msecs)))
+        mutex.unlock()
+
+    def resume(self):
+        self.eventPause = False
+        mutex.lock()
+        cond.wakeAll()
+        mutex.unlock()
+
+    def wait_if_pause(self):
+        if self.eventPause:
+            self.pause()
+        else:
+            self.resume()
+
+    @logger.catch
+    def run(self):
+        status = self.frame.tnumrd.text()
+        if self.frame.running or self.frame.recording:
+            return
+
+        if 'running' in status or 'recorded' in status:
+            return
+
+        script_path = self.frame.get_script_path()
+        if not script_path:
+            self.tnumrdSignal.emit('script not found, please self.record first!')
+            logger.warning('Script not found, please record first!')
+            return
+
+        self.frame.running = True
+
+        self.btnSignal.emit(False)
+        try:
+            self.running_text = '%s running..' % script_path.split('/')[-1].split('\\')[-1]
+            self.tnumrdSignal.emit(self.running_text)
+            logger.info('%s running..' % script_path.split('/')[-1].split('\\')[-1])
+
+            # 解析脚本，返回事件集合与扩展类对象
+            logger.debug('Parse script..')
+            try:
+                events, module_name, labeldict = RunScriptClass.parsescript(script_path,
+                                                                            speed=self.frame.execute_speed.value())
+            except Exception as e:
+                logger.error(e)
+                self.logSignal.emit('==============\nAn error occurred while parsing script')
+                self.logSignal.emit(str(e))
+                self.logSignal.emit('==============')
+            extension = RunScriptClass.getextension(
+                module_name if module_name is not None else self.frame.choice_extension.currentText(),
+                runtimes=self.frame.stimes.value(),
+                speed=self.frame.execute_speed.value(),
+                thd=self
+            )
+
+            self.j = 0
+            nointerrupt = True
+            logger.debug('Run script..')
+            extension.onbeginp()
+            self.frame.playtune('start.wav')
+            while (self.j < extension.runtimes or extension.runtimes == 0) and nointerrupt:
+                logger.debug('===========%d==============' % self.j)
+                current_status = self.frame.tnumrd.text()
+                if current_status in ['broken', 'finished']:
+                    self.frame.running = False
+                    break
+                self.tnumrdSignal.emit('{0}... Looptimes [{1}/{2}]'.format(
+                    self.running_text, self.j + 1, extension.runtimes))
+                try:
+                    if extension.onbeforeeachloop(self.j):
+                        nointerrupt = nointerrupt and RunScriptClass.run_script_once(events, extension, thd=self,
+                                                                                     labeldict=labeldict)
+                    else:
+                        nointerrupt = True
+                    extension.onaftereachloop(self.j)
+                    self.j += 1
+                except BreakProcess:
+                    logger.debug('Break')
+                    self.j += 1
+                    continue
+                except EndProcess:
+                    logger.debug('End')
+                    break
+            extension.onendp()
+            self.frame.playtune('end.wav')
+            if nointerrupt:
+                self.tnumrdSignal.emit('finished')
+                logger.info('Script run finish')
+            else:
+                logger.info('Script run interrupted')
+            self.frame.running = False
+
+        except Exception as e:
+            logger.error('Run error: {0}'.format(e))
+            traceback.print_exc()
+            self.logSignal.emit('==============\nAn error occurred during runtime')
+            self.logSignal.emit(str(e))
+            self.logSignal.emit('==============')
+            self.logSignal.emit('failed')
+            self.frame.running = False
+        finally:
+            self.btnSignal.emit(True)
+
+    # 获取扩展实例
+    @classmethod
+    @logger.catch
+    def getextension(cls, module_name='Extension', runtimes=1, speed=100, thd=None, swap=None):
+        if module_name == 'Extension':
+            module = SourceFileLoader(module_name, get_assets_path('plugins', 'Extension.py')).load_module()
+        else:
+            module = SourceFileLoader(module_name,
+                                      os.path.join(to_abs_path('plugins', '%s.py' % module_name))).load_module()
+        module_cls = getattr(module, module_name)
+        logger.info('Load plugin class {0} in module {1}'.format(module_cls, module_name))
+        return module_cls(runtimes, speed, thd, swap)
+
+    # 解析脚本内容，转换为ScriptEvent集合
+    @classmethod
+    def parsescript(cls, script_path, speed=100):
+        content = ''
+        lines = []
+        try:
+            with open(script_path, 'r', encoding='utf8') as f:
+                lines = f.readlines()
+        except Exception as e:
+            logger.warning(e)
+            try:
+                with open(script_path, 'r', encoding='gbk') as f:
+                    lines = f.readlines()
+            except Exception as e:
+                logger.error(e)
+
+        for line in lines:
+            # 去注释（跳过字符串里的 //，避免文字里的网址被截断）
+            line = strip_comment(line)
+            # 去空字符
+            line = line.strip()
+            content += line
+
+        # 去最后一个元素的逗号（如有）
+        content = content.replace('],\n]', ']\n]').replace('],]', ']]')
+
+        logger.debug('Script content')
+        logger.debug(content)
+        # 兼容旧版 json5（无引号键 / 尾逗号）与 {scripts:[...]} 结构
+        s = loads_tolerant(content)
+        if isinstance(s, dict) and 'scripts' in s:
+            s = legacy_scripts_to_list(s['scripts'])
+        steps = len(s)
+
+        events = []
+        startindex = 0
+        module_name = None
+        if steps >= 1 and re.match(r'\[.+\]', str(s[0])) is None:
+            module_name = s[0]
+            startindex = 1
+        numoflabels = 0
+        labeldict = {'Start': 0}
+        # 识别标签或脚本语句
+        for i in range(startindex, steps):
+            if type(s[i]) == str:
+                labeldict[s[i]] = i - numoflabels - startindex
+                numoflabels = numoflabels + 1
+            else:
+                delay = s[i][0] / (speed / 100)
+                event_type = s[i][1].upper()
+                message = s[i][2].lower()
+                action = s[i][3]
+                addon = None
+                if len(s[i]) > 4:
+                    addon = s[i][4]
+                events.append(ScriptEvent({
+                    'delay': delay,
+                    'event_type': event_type,
+                    'message': message,
+                    'action': action,
+                    'addon': addon
+                }))
+        return events, module_name, labeldict
+
+    @classmethod
+    def run_sub_script(cls, extension, scriptpath: str, subextension_name: str = 'Extension',
+                        runtimes: int = 1, speed: int = 100, thd=None, labeldict=None):
+        newevents, module_name, label_dict = RunScriptClass.parsescript(scriptpath, speed=speed)
+        if labeldict is None:
+            labeldict = label_dict
+        newextension = RunScriptClass.getextension(
+            module_name if module_name is not None else subextension_name,
+            runtimes=runtimes,
+            speed=speed,
+            swap=extension.swap,
+            thd=thd
+            )
+        logger.info('Script path:%s' % scriptpath)
+        k = 0
+        nointerrupt = True
+        while (k < newextension.runtimes or newextension.runtimes == 0) and nointerrupt:
+            logger.debug('========%d========' % k)
+            try:
+                if newextension.onbeforeeachloop(k):
+                    nointerrupt = nointerrupt and RunScriptClass.run_script_once(newevents, newextension, thd=thd, labeldict=labeldict)
+                newextension.onaftereachloop(k)
+                k += 1
+            except BreakProcess:
+                logger.debug('Break')
+                k += 1
+                continue
+            except EndProcess:
+                logger.debug('End')
+                break
+        newextension.onendp()
+        extension.swap = newextension.swap
+        if nointerrupt:
+            logger.info('Subscript run finish')
+        else:
+            logger.info('Subscript run interrupted at loop %d' % k)
+
+    # 执行集合中的ScriptEvent
+    @classmethod
+    def run_script_once(cls, events, extension, thd=None, labeldict=None):
+        steps = len(events)
+        i = 0
+        while i < steps:
+            if thd:
+                if thd.frame.is_broken_or_finish:
+                    logger.info('Broken at [%d/%d]' % (i, steps))
+                    return False
+                thd.wait_if_pause()
+                logger.trace(
+                    '%s  [%d/%d %d/%d] %d%%' % (thd.running_text, i + 1, steps, thd.j + 1, extension.runtimes, extension.speed))
+                thd.logSignal.emit('{0} [{1}/{2}]'.format(
+                            events[i].summarystr(), i + 1, steps))
+
+            event = events[i]
+
+            try:
+                flag = extension.onrunbefore(event, i)
+                if flag:
+                    logger.debug(event)
+                    event.execute(thd)
+                else:
+                    logger.debug('Skipped %d' % i)
+                extension.onrunafter(event, i)
+                i = i + 1
+            except JumpProcess as jp:
+                if labeldict is not None:
+                    index = labeldict.get(jp.index, None)
+                    if index is not None:
+                        logger.debug('Jump at label %s, i.e. line %i' % (jp.index, index))
+                        jp.index = index
+                    else:
+                        logger.error('Invalid Jump Label')
+                        raise Exception('Invalid Jump Label')
+                if jp.index < 0:
+                    logger.error('Jump index out of range: %d' % jp.index)
+                elif jp.index >= steps:
+                    logger.warning('Jump index exceed events range: %d/%d, ends current loop' % (jp.index, steps))
+                    break
+                else:
+                    i = jp.index
+                    if labeldict is None:
+                        logger.debug('Jump at %d' % i)
+                    continue
+        return True
