@@ -217,22 +217,25 @@ def infer_groups(steps):
 # ------------------------------------------------------------ 脚本解析 ----
 
 def strip_comment(line):
-    """去掉行内 // 注释，但跳过字符串里的 //（否则文字里的网址会被截断）"""
-    in_str = False
+    """去掉行内 // 注释，但跳过字符串里的 //（否则文字里的网址会被截断）。
+
+    同时支持双引号和单引号字符串（JSON5 允许单引号）。
+    """
+    quote = None          # 当前所在字符串的引号：'"' / "'" / None
     escaped = False
     i = 0
     while i < len(line):
         ch = line[i]
-        if in_str:
+        if quote:
             if escaped:
                 escaped = False
             elif ch == '\\':
                 escaped = True
-            elif ch == '"':
-                in_str = False
+            elif ch == quote:
+                quote = None
         else:
-            if ch == '"':
-                in_str = True
+            if ch in ('"', "'"):
+                quote = ch
             elif ch == '/' and i + 1 < len(line) and line[i + 1] == '/':
                 return line[:i]
         i += 1
